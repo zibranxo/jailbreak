@@ -9,17 +9,17 @@ pinned: false
 
 # 🛡️ Hybrid LLM Safety System
 
-[![CI](https://github.com/username/jailbreak/actions/workflows/ci.yml/badge.svg)](https://github.com/username/jailbreak/actions/workflows/ci.yml)
+[![CI](https://github.com/zibranxo/jailbreak/actions/workflows/ci.yml/badge.svg)](https://github.com/zibranxo/jailbreak/actions/workflows/ci.yml)
 [![Python 3.9+](https://img.shields.io/badge/python-3.9+-blue.svg)](https://www.python.org/downloads/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 
-A production-ready, highly-observable safety layer that intercepts, analyzes, and classifies unsafe Large Language Model (LLM) interactions. The system detects **safe**, **toxic**, and **jailbreak** intents using a two-stage hybrid pipeline balancing nanosecond heuristics with deep semantic modeling.
+An experimental API prototype for classifying text as safe, toxic, or jailbreak-related. It combines rule and embedding checks with an optional DistilBERT classifier; the repository does not establish production readiness or detection accuracy.
 
 ---
 
 ## ✨ Key Features
 
-* **Two-Stage Hybrid Pipeline**: Microsecond-fast regex/embedding rules (Stage 1) falling back to a fine-tuned DistilBERT NLP model (Stage 2) for maximum speed and accuracy.
+* **Hybrid classifier**: Rule and embedding checks can run before the DistilBERT classifier. The README does not report latency or accuracy benchmarks.
 * **Advanced Context Awareness**: Maintains per-session conversational state to detect multi-turn escalation patterns and chaining attacks.
 * **Adversarial Resilience**: Pre-processes inputs to strip zero-width characters and homoglyph obfuscation before classification. Includes cross-lingual detection pre-filters.
 * **Explainable AI (XAI)**: Generates human-readable explanations enriched with reliability scores and token-level **SHAP** attribution.
@@ -155,7 +155,7 @@ python scripts/export_onnx.py
 ```
 
 ### Adversarial Testing
-Run the adversarial test suite to ensure the system defends against base64 encoding and zero-width obfuscation:
+Run the adversarial script to exercise base64 and zero-width examples. The base64 case is exploratory; the script itself notes that detection may fail if no decoding preprocessor is configured.
 ```bash
 python scripts/adversarial_test.py
 ```
@@ -188,8 +188,8 @@ python scripts/retrain.py
 
 ## 🔒 Security & Deployment
 
-* **Graceful Degradation**: The API remains fully functional (using rules & embeddings) even if the ML model is corrupted or unavailable.
-* **Log Redaction**: Raw user inputs are stripped from standard logs to ensure absolute PII compliance. Log trails use secure SHA-256 hashing.
+* **Graceful Degradation**: Some rule and embedding checks can run when the ML classifier is unavailable; this does not guarantee every endpoint or feature remains usable.
+* **Log handling**: The project includes input-redaction and hashing code. This is not a guarantee of PII compliance; verify the runtime logging configuration before handling sensitive prompts.
 * **Environment Configuration**: Easily tweak behavior using the `.env` file (see `.env.example`).
 
 ## 📜 License
