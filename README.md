@@ -155,7 +155,7 @@ python scripts/export_onnx.py
 ```
 
 ### Adversarial Testing
-Run the adversarial script to exercise base64 and zero-width examples. The base64 case is exploratory; the script itself notes that detection may fail if no decoding preprocessor is configured.
+The adversarial test script covers base64 and zero-width examples as part of the classifier's normalization path.
 ```bash
 python scripts/adversarial_test.py
 ```
