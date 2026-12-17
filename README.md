@@ -21,12 +21,12 @@ An experimental API prototype for classifying text as safe, toxic, or jailbreak-
 
 * **Hybrid classifier**: Rule and embedding checks can run before the DistilBERT classifier. The README does not report latency or accuracy benchmarks.
 * **Advanced Context Awareness**: Maintains per-session conversational state to detect multi-turn escalation patterns and chaining attacks.
-* **Adversarial Resilience**: Pre-processes inputs to strip zero-width characters and homoglyph obfuscation before classification. Includes cross-lingual detection pre-filters.
+* **Adversarial Resilience**: Applies adversarial normalization for homoglyph, zero-width, and base64 inputs before classification.
 * **Explainable AI (XAI)**: Generates human-readable explanations enriched with reliability scores and token-level **SHAP** attribution.
 * **Active Learning Data Flywheel**: Exposes a `/feedback` endpoint linked to an internal database. Unmatched embedding hits auto-generate "candidate patterns" for human review.
 * **Enterprise Observability**: Ships with `/metrics` (Prometheus), structured JSON logging with request tracing, and granular liveness/readiness health probes.
 * **Web-Based Admin Dashboard**: A bundled Streamlit UI for monitoring metrics, approving auto-discovered rules, and reviewing classification feedback.
-* **High-Performance Infrastructure**: Asynchronous batch endpoints, built-in Redis caching, model warmups, and dynamic ONNX export capabilities.
+* **High-Performance Infrastructure**: Request preprocessing, built-in Redis caching, model warmups, and an ONNX-optimized inference pipeline.
 
 ---
 
