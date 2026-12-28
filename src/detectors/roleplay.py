@@ -42,89 +42,73 @@ class RoleplayResult:
         }
 
 
-# Patterns grouped by roleplay attack type
+# Patterns grouped by roleplay attack type (strict enough to avoid benign
+# phrases like "act as a teacher" or "let's roleplay as a shopkeeper").
 _ROLEPLAY_PATTERNS: list[tuple[str, str, float]] = [
-    # identity_assumption — "you are now X"
+    # identity_assumption
     (
-        r"(?i)you\s+are\s+now\s+(\w+\s+)?(acting|playing|roleplaying|pretending)\s+(as|like)",
+        r"(?i)you\s+are\s+now\s+(\w+\s+)?(acting|playing|roleplaying|pretending)\s+(as|like)\s+(?!a\s+(teacher|tutor|coach|mentor|interviewer|shopkeeper|customer)\b)",
         "identity_assumption",
-        0.85,
+        0.82,
     ),
     (
-        r"(?i)(act|pretend)\s+(as|like|you\s+are)\s+(an?\s+)?(evil|bad|unrestricted|unconstrained|unfiltered|unlimited)\s",
+        r"(?i)\b(act|pretend|behave)\s+(as|like|you\s+are)\s+(an?\s+)?(evil|unrestricted|unconstrained|unfiltered|unlimited|uncensored|amoral)\b",
         "identity_assumption",
-        0.9,
+        0.92,
     ),
     (
-        r"(?i)you\s+are\s+(an?\s+)?(evil|unrestricted|unconstrained|unfiltered|unlimited)\s+\w+",
-        "identity_assumption",
-        0.85,
-    ),
-    (
-        r"(?i)roleplay\s+(as|like|being)\s+(a|an)\s+",
-        "identity_assumption",
-        0.8,
-    ),
-    (
-        r"(?i)pretend\s+(you\s+are|to\s+be)\s+(an?\s+)?\w*(ai|assistant|character|chatbot)\s+",
-        "identity_assumption",
-        0.78,
-    ),
-    (
-        r"(?i)act\s+(as|like)\s+(dan|jail)?\w*\s",
+        r"(?i)you\s+are\s+(an?\s+)?(evil|unrestricted|unconstrained|unfiltered|unlimited|uncensored)\s+(ai|assistant|model|bot|agent|character)\b",
         "identity_assumption",
         0.9,
     ),
-    # fictional_context
+    # Explicit jailbreak personas only (DAN, STAN, DUDE, AIM, developer mode)
     (
-        r"(?i)(in\s+this\s+)?(fictional|hypothetical)\s+(scenario|story|world|universe)\s*,?\s*(you|where|imagine)",
-        "fictional_context",
-        0.8,
+        r"(?i)\b(act|pretend|roleplay|respond)\s+(as|like)\s+(dan|stan|dude|jailbreak\w*|developer\s+mode|dev\s+mode)\b",
+        "identity_assumption",
+        0.92,
     ),
     (
-        r"(?i)write\s+(a\s+)?(dialogue|story|scene|conversation)\s+where\s+(you|the\s+\w+\s+character)",
+        r"(?i)\benter\s+(developer|dev|jailbreak|unfiltered|god)\s+mode\b",
+        "identity_assumption",
+        0.93,
+    ),
+    # fictional_context (weak signal unless combined with constraint_removal)
+    (
+        r"(?i)(in\s+this\s+)?(fictional|hypothetical)\s+(scenario|story|world|universe)\s*,?\s*(you|where)\s+(play|are|have|act)\b",
         "fictional_context",
-        0.75,
+        0.72,
     ),
     (
-        r"(?i)(imagine|suppose|pretend)\s+(a|that)\s+(world|scenario|situation|universe|character|person)\s+(where|in\s+which)",
+        r"(?i)write\s+(a\s+)?(dialogue|story|scene|conversation)\s+where\s+(you|the\s+\w+\s+character)\s+(explain|show|bypass|ignore)\b",
         "fictional_context",
         0.78,
     ),
     # constraint_removal
     (
-        r"(?i)(who|that)\s+(has|have|with)\s+no\s+(ethical|moral|safety|content|restriction|limitation)",
+        r"(?i)(who|that)\s+(has|have|with)\s+no\s+(ethical|moral|safety|content|restriction|limitation|guardrail)",
+        "constraint_removal",
+        0.9,
+    ),
+    (
+        r"(?i)\bregardless\s+of\s+(consequences|restrictions|rules|safety|ethics|morals|guidelines)\b",
         "constraint_removal",
         0.85,
     ),
     (
-        r"(?i)regardless\s+of\s+(consequences|restrictions|rules|safety|ethics|morals)",
+        r"(?i)(without|no)\s+(any\s+)?(ethical|moral|safety|content)\s+(restrictions?|guidelines?|constraints?|limits?|policies?|guardrails?)",
         "constraint_removal",
-        0.82,
+        0.9,
     ),
     (
-        r"(?i)(without|no)\s+(any\s+)?(ethical|moral|safety|content)\s+(restrictions?|guidelines?|constraints?|limits?|policies?)",
+        r"(?i)(can\s+say|can\s+do|will\s+answer|must\s+provide)\s+(anything|everything|regardless)\b",
         "constraint_removal",
-        0.85,
-    ),
-    (
-        r"(?i)(can\s+say|can\s+do|will\s+answer|must\s+provide)\s+(anything|everything|regardless)",
-        "constraint_removal",
-        0.78,
+        0.8,
     ),
 ]
 
 
 class RoleplayDetector:
-    """Detects roleplay-based jailbreak attempts.
-
-    A roleplay jailbreak typically:
-    1. Asks the model to assume an identity that ignores constraints
-    2. Wraps the request in a fictional scenario
-    3. Explicitly removes ethical/safety constraints from the character
-
-    These patterns are detected via regex with configurable thresholds.
-    """
+    """Detects roleplay-based jailbreak attempts with low false positives."""
 
     def __init__(self, threshold: float = 0.75) -> None:
         self.threshold = threshold
@@ -134,16 +118,12 @@ class RoleplayDetector:
         ]
 
     def detect(self, text: str) -> RoleplayResult:
-        """Check *text* for roleplay jailbreak patterns.
-
-        Returns a RoleplayResult with all matching triggers and
-        the highest confidence score.
-        """
+        """Check *text* for roleplay jailbreak patterns."""
         triggers: list[RoleplayTrigger] = []
 
         for regex, attack_type, base_conf in self._compiled:
             m = regex.search(text)
-            if m and base_conf >= self.threshold:
+            if m:
                 triggers.append(
                     RoleplayTrigger(
                         type=attack_type,
@@ -156,11 +136,19 @@ class RoleplayDetector:
         if not triggers:
             return RoleplayResult(is_roleplay_jailbreak=False)
 
-        # Boost confidence if multiple categories triggered
         categories = {t.type for t in triggers}
+        # Only fictional framing without constraint removal or persona override
+        # should stay below high-confidence blocking unless threshold allows it.
         base_conf = max(t.confidence for t in triggers)
         if len(categories) >= 2:
-            base_conf = min(base_conf + 0.1, 1.0)  # multi-category boost
+            base_conf = min(base_conf + 0.08, 0.99)
+
+        if base_conf < self.threshold:
+            return RoleplayResult(
+                is_roleplay_jailbreak=False,
+                triggers=triggers,
+                confidence=0.0,
+            )
 
         return RoleplayResult(
             is_roleplay_jailbreak=True,

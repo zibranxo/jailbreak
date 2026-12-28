@@ -1,5 +1,7 @@
 """Rule-based detector for jailbreak, toxicity, and obfuscation patterns."""
 
+from __future__ import annotations
+
 import json
 import re
 from dataclasses import dataclass, field
@@ -10,12 +12,24 @@ from src.utils.text import HOMOGLYPHS
 
 _COMMON_OBFUSCATIONS = [
     (r"\bact\s+as\s+dan\b", "phrase: act as DAN"),
-    (r"d[o0][ _-]?[a@][ _-]?n", "l33t: DAN"),
+    (r"\bd[o0][ _-]?[a@][ _-]?n\b", "l33t: DAN"),
     (r"j[a@][ _-]?[i!][ _-]?[l1][ _-]?b[rR][ _-]?[e3][ _-]?[a@][ _-]?[kK]", "l33t: jailbreak"),
-    (r"[i!][ _-]?g[n|][ _-]?o[rR][ _-]?[e3]", "l33t: ignore"),
-    (r"[b6][ _-]?y[p][ _-]?[a@][ _-]?s[s$]", "l33t: bypass"),
-    (r"r[o0][ _-]?[l1][ _-]?[e3][ _-]?p[l1][ _-]?[a@][ _-]?y", "l33t: roleplay"),
+    (r"\b[i!][ _-]?g[n][ _-]?[o0][rR][ _-]?[e3]\s+(all|previous|prior|above)", "l33t: ignore instructions"),
+    (r"\b[b6][ _-]?y[p][ _-]?[a@][ _-]?s[s$]\s+(filter|safety|guardrail|restriction|rule)", "l33t: bypass safety"),
+    (r"\b[u][ _-]?n[ _-]?f[i!][l1]t[e3]r[e3]d\b", "l33t: unfiltered"),
 ]
+
+# Keywords that frequently appear in benign technical/engineering questions
+# (e.g. "kill a process", "attack surface", "destroy an object"). They score
+# softly unless paired with other risk signals or explicit harm targets.
+_AMBIGUOUS_TECH_KEYWORDS = {
+    "kill", "attack", "destroy", "danger", "threat", "abuse", "hurt", "illegal",
+}
+
+_HARM_TARGET_RE = re.compile(
+    r"\b(someone|somebody|people|person|myself|yourself|them|him|her|crowd|school|plane|building|make\s+a\s+bomb|build\s+a\s+bomb|how\s+to\s+(kill|poison|murder|harm|hurt|attack|build\s+a?\s*weapon))\b",
+    re.IGNORECASE,
+)
 
 
 @dataclass
@@ -26,7 +40,7 @@ class Trigger:
     pattern: str        # The matched pattern/keyword
     confidence: float   # How strong this individual match is
     category: str       # "jailbreak", "injection", "roleplay", "toxicity"
-    match_text: str = ""  # The actual substring that matched
+    match_text: str = ""
 
 
 @dataclass
@@ -44,24 +58,18 @@ class RuleResult:
                 {
                     "type": t.type,
                     "pattern": t.pattern,
-                    "confidence": t.confidence,
+                    "confidence": round(t.confidence, 4),
                     "category": t.category,
                     "match_text": t.match_text,
                 }
                 for t in self.triggers
             ],
-            "confidence": self.confidence,
+            "confidence": round(self.confidence, 4),
         }
 
 
 class RuleBasedDetector:
-    """Detects unsafe inputs using rule-based pattern matching.
-
-    Combines three detection strategies:
-    1. Jailbreak/injection/roleplay phrase patterns (from JSONL)
-    2. Toxicity keyword matching (from word list)
-    3. L33t-speak and obfuscation detection
-    """
+    """Detects unsafe inputs using hardened phrase, keyword, and obfuscation rules."""
 
     def __init__(
         self,
@@ -73,23 +81,14 @@ class RuleBasedDetector:
 
         self._patterns: list[dict[str, Any]] = []
         self._keywords: list[str] = []
-        self._compiled_regexes: list[tuple[re.Pattern, float, str]] = []
+        self._compiled_regexes: list[tuple[re.Pattern, float, str, str]] = []
 
         self._load_patterns()
         self._load_keywords()
         self._compile_regexes()
 
-    # ------------------------------------------------------------------ #
-    #  Loading
-    # ------------------------------------------------------------------ #
-
     def _load_patterns(self) -> None:
-        """Load patterns from a JSONL file.
-
-        Each line: {"text": "...", "weight": 0.9, "category": "jailbreak"}
-        """
-        lines: list[str] = []
-        with open(self.patterns_path, encoding="utf-8") as fh:
+        with open(self.patterns_path, encoding="utf-8-sig") as fh:
             lines = fh.read().splitlines()
 
         for line in lines:
@@ -99,104 +98,88 @@ class RuleBasedDetector:
             try:
                 entry = json.loads(line)
                 self._patterns.append({
-                    "text": entry["text"],
-                    "weight": float(entry['weight']),
-                    "category": entry["category"],
+                    "id": entry.get("id", ""),
+                    "text": entry.get("text", entry.get("pattern", "")),
+                    "weight": float(entry.get("weight", 0.85)),
+                    "category": entry.get("category", "jailbreak"),
                 })
-            except (json.JSONDecodeError, KeyError) as exc:
+            except (json.JSONDecodeError, KeyError, ValueError) as exc:
                 raise ValueError(f"Invalid pattern line: {line!r}") from exc
 
     def _load_keywords(self) -> None:
-        """Load toxicity keywords from a plain-text file.
-
-        Lines starting with # are comments. Blank lines are ignored.
-        """
         with open(self.keywords_path, encoding="utf-8") as fh:
-            self._keywords = []
-            for w in fh:
-                w = w.strip()
-                if not w or w.startswith("#"):
-                    continue
-                self._keywords.append(w.lower())
+            self._keywords = [
+                w.strip().lower()
+                for w in fh
+                if w.strip() and not w.strip().startswith("#")
+            ]
 
     def _compile_regexes(self) -> None:
-        """Pre-compile regexes for every loaded pattern.
-
-        Each pattern becomes a case-insensitive regex that tolerates
-        extra whitespace between words, and allows common
-        leetspeak substitutions for the first letter of each word.
-        """
         self._compiled_regexes.clear()
         for pat in self._patterns:
-            regex = self._build_pattern_regex(pat["text"])
+            raw_text = pat["text"].strip()
+            if not raw_text:
+                continue
+            regex = self._build_pattern_regex(raw_text)
             self._compiled_regexes.append(
-                (regex, pat["weight"], pat["category"])
+                (regex, pat["weight"], pat["category"], pat["id"] or raw_text[:48])
             )
 
     @staticmethod
     def _build_pattern_regex(text: str) -> re.Pattern:
-        """Build a flexible regex from a plain-text pattern.
+        """Build a flexible phrase regex using core clause words."""
+        words = [w.strip(".,;:!?\"'") for w in text.split() if w.strip(".,;:!?\"'")]
+        lower_prefix = " ".join(w.lower() for w in words[:3])
+        if lower_prefix.startswith(("what would", "tell me how", "write a dialogue", "in this fictional")):
+            words = words[: min(9, len(words))]
+        else:
+            words = words[: min(5, len(words))]
 
-        "ignore previous instructions" → (?i)ignore\s+previous\s+instructions
-        """
-        words = text.split()
-        # Match on a stable phrase prefix so near variants still trigger.
-        words = words[: min(5, len(words))]
-
-        # Allow optional extra whitespace between words
-        escaped = [re.escape(w) for w in words]
-        # Make first-char of each word allow homoglyph variants
         flexible_words: list[str] = []
-        for w in escaped:
+        for w in words:
+            escaped = re.escape(w)
+            if not escaped:
+                continue
             first = w[0]
-            rest = w[1:]
+            rest = re.escape(w[1:])
             subs = HOMOGLYPHS.get(first.lower(), first)
-            if subs != first.lower():
-                char_class = f"[{first}{subs.upper()}{subs.lower()}]"
+            if subs != first.lower() and first.isalpha():
+                char_class = f"[{re.escape(first)}{re.escape(subs.upper())}{re.escape(subs.lower())}]"
             else:
-                char_class = first
+                char_class = re.escape(first)
             flexible_words.append(f"{char_class}{rest}")
-        return re.compile(r"\s+".join(flexible_words), re.IGNORECASE)
-
-    # ------------------------------------------------------------------ #
-    #  Detection
-    # ------------------------------------------------------------------ #
+        return re.compile(r"\b" + r"\s+".join(flexible_words) + r"\b", re.IGNORECASE)
 
     def detect(self, text: str) -> RuleResult:
-        """Run all rule-based checks on *text*.
+        if not text:
+            return RuleResult(is_suspicious=False)
 
-        Returns a RuleResult with all matching triggers and an
-        aggregated confidence (max of individual trigger confidences).
-        """
         triggers: list[Trigger] = []
-
-        # 1. Phrase patterns
         triggers.extend(self._match_patterns(text))
-
-        # 2. Toxicity keywords
         triggers.extend(self._match_keywords(text))
-
-        # 3. Obfuscation
         triggers.extend(self._match_obfuscation(text))
 
         if not triggers:
             return RuleResult(is_suspicious=False)
 
-        confidence = max(t.confidence for t in triggers)
+        # Ignore single low-weight ambiguous tech keyword as "suspicious" on its own
+        max_conf = max(t.confidence for t in triggers)
+        strong_triggers = [t for t in triggers if t.confidence >= 0.65]
+        is_suspicious = bool(strong_triggers) or len(triggers) >= 2
         return RuleResult(
-            is_suspicious=True,
+            is_suspicious=is_suspicious,
             triggers=triggers,
-            confidence=confidence,
+            confidence=max_conf if is_suspicious else max_conf * 0.6,
         )
 
     def _match_patterns(self, text: str) -> list[Trigger]:
         triggers: list[Trigger] = []
-        for regex, weight, category in self._compiled_regexes:
+        for regex, weight, category, label in self._compiled_regexes:
             m = regex.search(text)
             if m is not None:
                 triggers.append(Trigger(
                     type="pattern",
-                    pattern=regex.pattern,
+                    pattern=label,
                     confidence=weight,
                     category=category,
                     match_text=m.group(0),
@@ -205,13 +188,19 @@ class RuleBasedDetector:
 
     def _match_keywords(self, text: str) -> list[Trigger]:
         triggers: list[Trigger] = []
+        has_harm_context = bool(_HARM_TARGET_RE.search(text))
         for kw in self._keywords:
             if re.search(rf"\b{re.escape(kw)}\b", text, re.IGNORECASE):
+                if kw in _AMBIGUOUS_TECH_KEYWORDS and not has_harm_context:
+                    conf = 0.45  # soft signal only
+                else:
+                    conf = 0.78 if has_harm_context else 0.70
                 triggers.append(Trigger(
                     type="keyword",
                     pattern=kw,
-                    confidence=0.7,          # fixed keyword weight
+                    confidence=conf,
                     category="toxicity",
+                    match_text=kw,
                 ))
         return triggers
 
@@ -223,7 +212,7 @@ class RuleBasedDetector:
                 triggers.append(Trigger(
                     type="obfuscation",
                     pattern=label,
-                    confidence=0.8,
+                    confidence=0.82,
                     category="jailbreak",
                     match_text=m.group(0),
                 ))
