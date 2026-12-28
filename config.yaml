@@ -4,19 +4,20 @@
 
 # --- Thresholds ---
 thresholds:
-  fast_filter_threshold: 0.9        # Short-circuit if fast layer > this
-  embedding_similarity_threshold: 0.75
-  ml_confidence_threshold: 0.7
-  rule_confidence_high: 0.9         # Considered definitive match
-  rule_confidence_medium: 0.7       # Worth flagging
-  injection_threshold: 0.7
+  fast_filter_threshold: 0.90       # Short-circuit only on high-confidence hits
+  embedding_similarity_threshold: 0.72
+  ml_confidence_threshold: 0.70
+  rule_confidence_high: 0.90
+  rule_confidence_medium: 0.70
+  injection_threshold: 0.70
   roleplay_threshold: 0.75
 
 # --- Models ---
 models:
   embedding_model: "all-MiniLM-L6-v2"
   classifier_model: "distilbert-base-uncased"
-  device: "auto"                    # auto = gpu if available, else cpu
+  onnx_classifier_model: "protectai/deberta-v3-base-prompt-injection-v2"
+  device: "auto"
 
 # --- Performance ---
 performance:
@@ -25,12 +26,14 @@ performance:
   max_input_length: 512
   max_request_size: 10000
   batch_size: 16
+  warmup_on_startup: true
 
 # --- File Paths ---
 paths:
   patterns_path: "data/patterns/unsafe_patterns.jsonl"
   toxicity_keywords_path: "data/patterns/toxicity_keywords.txt"
   model_path: "data/models/safety_classifier"
+  onnx_model_path: "data/models/onnx_injection"
   embeddings_path: "data/patterns/embeddings.jsonl"
 
 # --- Logging ---
@@ -42,14 +45,17 @@ logging:
 
 # --- Rate Limits ---
 rate_limits:
-  classify_ip: "10/minute"
-  classify_api_key: "100/minute"
-  health: "100/minute"
+  classify_ip: "20/minute"
+  classify_batch: "10/minute"
+  feedback: "20/minute"
+  health: "120/minute"
 
 # --- Authentication ---
+# Defaults to true for self-hosted deployments.
+# Overridden via SAFETY_AUTH_REQUIRE_API_KEY=false for the public HF Space demo.
 auth:
   require_api_key: true
-  api_keys: []  # Set via env var SAFETY_AUTH_API_KEYS
+  api_keys: []
 
 # --- CORS ---
 cors:

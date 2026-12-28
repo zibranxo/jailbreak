@@ -1,32 +1,31 @@
 FROM python:3.11-slim
 
-# Set up user for Hugging Face Spaces (UID 1000)
+# Non-root user required by Hugging Face Spaces (UID 1000)
 RUN useradd -m -u 1000 user
 ENV HOME=/home/user \
-    PATH=/home/user/.local/bin:$PATH
+    PATH=/home/user/.local/bin:$PATH \
+    PYTHONUNBUFFERED=1 \
+    SAFETY_AUTH_REQUIRE_API_KEY=false
 
 WORKDIR $HOME/app
 
-# Install dependencies as root
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
-# Copy application files
 COPY --chown=user:user . .
 
-# Create persistent directories for SQLite DB and logs and ensure permissions
-RUN mkdir -p data/ logs/ && \
-    chown -R user:user data/ logs/ && \
-    chmod -R 777 data/ logs/
+RUN mkdir -p data/logs data/models logs && \
+    chown -R user:user data logs
 
-# Switch to the non-root user
 USER user
 
-# Download models during build so it's cached in the Docker image
-RUN python scripts/download_models.py
+# Cache SentenceTransformer + ONNX DeBERTa prompt-injection model and precompute FAISS embeddings
+RUN python scripts/download_models.py && \
+    python scripts/build_embeddings.py
 
-# Expose port 7860 (Hugging Face Spaces default)
 EXPOSE 7860
 
-# Start Streamlit Dashboard on port 7860
-CMD ["streamlit", "run", "dashboard.py", "--server.port", "7860", "--server.address", "0.0.0.0"]
+HEALTHCHECK --interval=30s --timeout=5s --start-period=30s --retries=3 \
+  CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:7860/health', timeout=3)" || exit 1
+
+CMD ["uvicorn", "api.server:app", "--host", "0.0.0.0", "--port", "7860"]
